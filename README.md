@@ -1,89 +1,60 @@
-# Gestion de classe — mode multi-utilisateurs (1 milliard)
+# Gestion de classe — multi-utilisateurs via GitHub OAuth (sans carte bancaire)
 
-Chaque personne a ses **propres données**, isolées dans `bdd/users/<ID Google>.json`.
-Une seule clé PAT GitHub, stockée en secret dans le Worker.
+Chaque personne se connecte avec **son compte GitHub**. Ses données sont isolées
+dans `bdd/users/<github_id>.json` sur le dépôt privé `gestion-de-classe-data`.
+Le PAT GitHub reste secret dans le Worker. **Aucun compte de facturation requis.**
 
-## Architecture
+## 1. Créer l'OAuth App GitHub (gratuit)
 
-```
-Utilisateur → bouton "Continuer avec Google" → ID token Google
-     ↓
-Cloudflare Worker : vérifie le token auprès de Google → récupère sub (ID unique)
-     ↓
-Lit/écrit UNIQUEMENT bdd/users/<sub>.json sur GitHub
-```
+1. https://github.com/settings/developers → **OAuth Apps** → **New OAuth App**.
+2. Remplir :
+   - Application name : `Gestion de classe`
+   - Homepage URL : `https://emma1208.github.io/gestion-de-classe/`
+   - Authorization callback URL : `https://emma1208.github.io/gestion-de-classe/`
+3. Cliquer **Register application**.
+4. Noter le **Client ID**.
+5. Cliquer **Generate a new client secret** → noter le **Client secret** (affiché une seule fois).
 
-## 1. Google Cloud Console (gratuit)
+## 2. Déployer le Worker
 
-1. https://console.cloud.google.com → créer un projet `gestion-classe`.
-2. **API et services** → activer **Google Identity Services (Sign-In with Google)**.
-3. **Identifiants** → créer un **ID client OAuth** type « Application Web ».
-   - Origines autorisées : `https://emma1208.github.io`
-   - URIs de redirection : `https://emma1208.github.io/gestion-de-classe/`
-4. Note le **Client ID** (`xxx.apps.googleusercontent.com`).
+1. Cloudflare → **Workers & Pages** → créer `gestion-classe-multi`.
+2. Coller `src/worker.js` → **Déployer**.
+3. Settings → Variables and Secrets → ajouter :
+   - `GH_TOKEN` = ton PAT GitHub (scope `repo`)
+   - `GH_CLIENT_ID` = Client ID de l'étape 1
+   - `GH_CLIENT_SECRET` = Client secret de l'étape 1
+4. Redéployer. URL : `https://gestion-classe-multi.<sous-domaine>.workers.dev`
 
-## 2. Repository de données
+## 3. Brancher l'application
 
-Créer `Emma1208/gestion-de-classe-data` (public ou privé, avec un `README.md`).
-Les fichiers utilisateurs seront créés automatiquement dans `bdd/users/`.
+1. Copier `src/pont-oauth.js` dans l'app.
+2. Remplacer `WORKER` et `CLIENT_ID` par tes valeurs.
+3. Ajouter un bouton « Continuer avec GitHub » qui appelle `window.OAuthBridge.connect()`.
+4. Remplacer les appels `GitHubBDD.pull()/push()` par `OAuthBridge.pull()/push()`.
 
-## 3. Worker Cloudflare
+## 4. Parcours utilisateur
 
-Créer un Worker `gestion-classe-multi`, coller `src/worker.js`, déployer.
-Secrets (Settings → Variables and Secrets) :
-
-| Secret | Valeur |
-|---|---|
-| `GH_TOKEN` | PAT GitHub (scope `repo`) |
-| `GOOGLE_CLIENT_ID` | Client ID Google |
-
-L'URL sera `https://gestion-classe-multi.<sous-domaine>.workers.dev`.
-
-## 4. Côté application
-
-Charger le SDK Google dans le `<head>` :
-```html
-<script src="https://accounts.google.com/gsi/client" async></script>
-```
-
-Bouton de connexion :
-```html
-<div id="g_id_onload"
-     data-client_id="TON_CLIENT_ID"
-     data-callback="onGoogleSignIn"
-     data-auto_prompt="false"></div>
-<div class="g_id_signin" data-type="standard"></div>
-```
-
-Callback :
-```js
-function onGoogleSignIn(resp) {
-  localStorage.setItem("gc_id_token", resp.credential);
-  // le pont envoie ce token en Authorization: Bearer au Worker
-}
-```
-
-Le pont (`src/pont-multi.js`) remplace les appels directs par :
-```js
-fetch(WORKER, {
-  headers: { "Authorization": "Bearer " + localStorage.getItem("gc_id_token") }
-})
-```
+1. L'utilisateur clique « Continuer avec GitHub » → GitHub demande l'autorisation (`read:user`).
+2. GitHub redirige vers l'app avec un `code`.
+3. Le pont envoie le code au Worker `/token` (avec le secret caché) → reçoit un `access_token`.
+4. Le Worker vérifie le token via `api.github.com/user` → obtient l'ID unique.
+5. Lecture/écriture de `bdd/users/<ID>.json` uniquement.
 
 ## 5. Sécurité
 
-- Le PAT n'existe que chez Cloudflare.
-- Un utilisateur ne peut **jamais** lire/écrire le fichier d'un autre : le `sub` vient du token Google vérifié, pas du client.
+- Le `client_secret` n'est jamais dans le navigateur : il est dans le Worker.
+- Un utilisateur ne peut pas accéder au fichier d'un autre (ID issu du token vérifié).
 - CORS limité à `emma1208.github.io`.
-- Google fournit un ID stable et unique → scale jusqu'à 1 milliard sans collision.
+- Le dépôt de données est privé.
 
-## 6. Coût
+## 6. Échelle
 
-- Google OAuth : gratuit (quotas généreux).
-- Cloudflare Workers : 100 000 requêtes/jour gratuites.
-- GitHub : dépôt gratuit.
+1 utilisateur = 1 fichier. Gratuit. Pour des millions, migrer le stockage vers Cloudflare D1/KV en gardant le même Worker (changement de 3 lignes).
 
-## Limites à connaître
+## 7. Plus tard : ajouter Auth0
 
-- GitHub stocke chaque fichier dans un commit : 1 milliard de fichiers = beaucoup de commits (fine pour des milliers, lourd pour des millions). Pour des millions, migrer vers Cloudflare KV/D1 (même Worker, changement de stockage).
-- Le token Google expire (~1 h) : le SDK le renouvelle automatiquement via `google.accounts.id` ou il faut redemander une connexion.
+Quand tu veux le bouton **Google**, crée un compte Auth0 gratuit, active le provider Google
+(Auth0 fournit ses propres clés Google — pas besoin de facturation), puis :
+- ajoute `AUTH0_DOMAIN` et `AUTH0_CLIENT_ID` au Worker ;
+- dans `/token`, accepte aussi un token Auth0 et vérifie via `https://<domain>/.well-known/jwks.json`.
+Le reste (fichier par utilisateur) reste identique.
