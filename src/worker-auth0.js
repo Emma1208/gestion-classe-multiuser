@@ -18,29 +18,48 @@ const cors = (org) => ({
 async function identify(auth, env) {
   if (!auth.startsWith("Bearer ")) return null;
   const token = auth.slice(7);
+  let email = "", login = "", provider = "";
 
-  // 1) Auth0 : le JWT contient 'auth0' dans l'aud ou le token est un JWT (3 segments)
+  // 1) Auth0 / Google : /userinfo renvoie un email vérifié
   if (env.AUTH0_DOMAIN && (token.split(".").length === 3 || /^eyJ/.test(token))) {
     const r = await fetch("https://" + env.AUTH0_DOMAIN + "/userinfo", {
       headers: { Authorization: "Bearer " + token }
     });
     if (r.ok) {
       const u = await r.json();
-      if (u.sub) return { id: u.sub.replace(/[^a-zA-Z0-9_-]/g, "_"), login: u.email || u.sub, provider: "auth0" };
+      email = (u.email || "").toLowerCase();
+      login = u.email || u.name || u.sub || "google";
+      provider = "auth0";
     }
   }
 
-  // 2) GitHub OAuth
-  const r = await fetch("https://api.github.com/user", {
-    headers: {
-      Authorization: "Bearer " + token,
-      Accept: "application/vnd.github+json",
-      "User-Agent": "hermes-multiuser"
+  // 2) GitHub : /user et /user/emails renvoient l'email vérifié
+  if (!email) {
+    const r = await fetch("https://api.github.com/user", {
+      headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json", "User-Agent": "hermes-multiuser" }
+    });
+    if (!r.ok) return null;
+    const u = await r.json();
+    login = u.login;
+    provider = "github";
+    email = (u.email || "").toLowerCase();
+    if (!email) {
+      const er = await fetch("https://api.github.com/user/emails", {
+        headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json", "User-Agent": "hermes-multiuser" }
+      });
+      if (er.ok) {
+        const emails = await er.json();
+        const primary = emails.find(e => e.primary && e.verified) || emails.find(e => e.verified);
+        if (primary) email = primary.email.toLowerCase();
+      }
     }
-  });
-  if (!r.ok) return null;
-  const u = await r.json();
-  return { id: String(u.id), login: u.login, provider: "github" };
+  }
+
+  // Identifiant COMMUN : email vérifié (même compte peu importe le fournisseur)
+  const key = email
+    ? email.replace(/[^a-zA-Z0-9@._-]/g, "_")
+    : (provider === "github" ? "gh_" + login : "user_" + login.replace(/[^a-zA-Z0-9_-]/g, "_"));
+  return { id: key, login, provider, email };
 }
 
 export default {
