@@ -1,60 +1,59 @@
-# Gestion de classe — multi-utilisateurs via GitHub OAuth (sans carte bancaire)
+# Connexion avec Google via Auth0 (sans carte bancaire)
 
-Chaque personne se connecte avec **son compte GitHub**. Ses données sont isolées
-dans `bdd/users/<github_id>.json` sur le dépôt privé `gestion-de-classe-data`.
-Le PAT GitHub reste secret dans le Worker. **Aucun compte de facturation requis.**
+En plus du bouton GitHub, l'application peut proposer **« Continuer avec Google »**
+grâce à Auth0 (compte gratuit, aucune facturation Google Cloud requise).
 
-## 1. Créer l'OAuth App GitHub (gratuit)
+## 1. Créer le compte Auth0 (gratuit)
 
-1. https://github.com/settings/developers → **OAuth Apps** → **New OAuth App**.
-2. Remplir :
-   - Application name : `Gestion de classe`
-   - Homepage URL : `https://emma1208.github.io/gestion-de-classe/`
-   - Authorization callback URL : `https://emma1208.github.io/gestion-de-classe/`
-3. Cliquer **Register application**.
-4. Noter le **Client ID**.
-5. Cliquer **Generate a new client secret** → noter le **Client secret** (affiché une seule fois).
+1. https://auth0.com → **Sign Up** (plan gratuit, pas de carte).
+2. Une fois connecté : **Applications** → **Create Application**.
+3. Nom : `Gestion de classe` → type : **Single Page Application** → **Create**.
 
-## 2. Déployer le Worker
+## 2. Activer Google (Auth0 fournit les clés)
 
-1. Cloudflare → **Workers & Pages** → créer `gestion-classe-multi`.
-2. Coller `src/worker.js` → **Déployer**.
-3. Settings → Variables and Secrets → ajouter :
-   - `GH_TOKEN` = ton PAT GitHub (scope `repo`)
-   - `GH_CLIENT_ID` = Client ID de l'étape 1
-   - `GH_CLIENT_SECRET` = Client secret de l'étape 1
-4. Redéployer. URL : `https://gestion-classe-multi.<sous-domaine>.workers.dev`
+1. Dans l'application : onglet **Connections**.
+2. Active **google-oauth2** (Google / Gmail) — Auth0 utilise ses propres clés Google,
+   tu n'as **rien** à configurer dans Google Cloud.
+3. Si besoin, clique sur le nom de la connexion → « Try » pour tester.
 
-## 3. Brancher l'application
+## 3. Configurer les URLs
 
-1. Copier `src/pont-oauth.js` dans l'app.
-2. Remplacer `WORKER` et `CLIENT_ID` par tes valeurs.
-3. Ajouter un bouton « Continuer avec GitHub » qui appelle `window.OAuthBridge.connect()`.
-4. Remplacer les appels `GitHubBDD.pull()/push()` par `OAuthBridge.pull()/push()`.
+Dans l'onglet **Settings** de l'application Auth0 :
+- **Allowed Callback URLs** : `https://emma1208.github.io/gestion-de-classe/`
+- **Allowed Logout URLs** : `https://emma1208.github.io/gestion-de-classe/`
+- **Allowed Web Origins** : `https://emma1208.github.io`
+- Clique **Save Changes**.
 
-## 4. Parcours utilisateur
+## 4. Noter les 2 valeurs
 
-1. L'utilisateur clique « Continuer avec GitHub » → GitHub demande l'autorisation (`read:user`).
-2. GitHub redirige vers l'app avec un `code`.
-3. Le pont envoie le code au Worker `/token` (avec le secret caché) → reçoit un `access_token`.
-4. Le Worker vérifie le token via `api.github.com/user` → obtient l'ID unique.
-5. Lecture/écriture de `bdd/users/<ID>.json` uniquement.
+Toujours dans **Settings** :
+- **Domain** : `xxx.eu.auth0.com`
+- **Client ID** : `xxxxxxxxxxxxxxxx`
 
-## 5. Sécurité
+## 5. Secrets du Worker
 
-- Le `client_secret` n'est jamais dans le navigateur : il est dans le Worker.
-- Un utilisateur ne peut pas accéder au fichier d'un autre (ID issu du token vérifié).
-- CORS limité à `emma1208.github.io`.
-- Le dépôt de données est privé.
+Dans Cloudflare → Worker `gestion-classe-multi` → Settings → Variables and Secrets :
+- `GH_TOKEN` (déjà présent)
+- `GH_CLIENT_ID` / `GH_CLIENT_SECRET` (GitHub, déjà présents)
+- `AUTH0_DOMAIN` = ton Domain
+- `AUTH0_CLIENT_ID` = ton Client ID
 
-## 6. Échelle
+Déploie `src/worker-auth0.js` **à la place** de `src/worker.js` (il gère les deuxfournisseurs).
 
-1 utilisateur = 1 fichier. Gratuit. Pour des millions, migrer le stockage vers Cloudflare D1/KV en gardant le même Worker (changement de 3 lignes).
+## 6. Brancher l'app
 
-## 7. Plus tard : ajouter Auth0
+1. Ajouter dans le `<head>` de l'app :
+   ```html
+   <script src="https://cdn.auth0.com/js/auth0-spa-js/2.1/auth0-spa-js.production.js"></script>
+   ```
+2. Copier `src/pont-auth0.js` dans l'app et remplacer `<AUTH0_DOMAIN>` / `<AUTH0_CLIENT_ID>`.
+3. Ajouter un bouton `id="auth0-login"` « Continuer avec Google ».
+4. Le pont expose `window.Auth0Bridge` (même interface que `GitHubBDD`).
 
-Quand tu veux le bouton **Google**, crée un compte Auth0 gratuit, active le provider Google
-(Auth0 fournit ses propres clés Google — pas besoin de facturation), puis :
-- ajoute `AUTH0_DOMAIN` et `AUTH0_CLIENT_ID` au Worker ;
-- dans `/token`, accepte aussi un token Auth0 et vérifie via `https://<domain>/.well-known/jwks.json`.
-Le reste (fichier par utilisateur) reste identique.
+Le Worker identifie l'utilisateur via `/userinfo` Auth0 et utilise son `sub` comme nom de fichier :
+`bdd/users/google-oauth2_xxx.json`. Les données de Google et GitHub sont donc **séparées**.
+
+## 7. Coût
+
+Auth0 gratuit jusqu'à 25 000 utilisateurs. Pas de carte bancaire, pas de Google Cloud.
+Le PAT GitHub reste le seul secret d'écriture, stocké dans le Worker.
