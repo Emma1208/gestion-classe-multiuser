@@ -1,6 +1,6 @@
-// Worker Cloudflare — backend multi-utilisateurs pour Gestion de classe
-// Chaque utilisateur est identifié par son ID Google (sub). Ses données vivent
-// dans bdd/users/<sub>.json sur GitHub. Le PAT reste secret dans le Worker.
+// Worker Cloudflare — backend multi-utilisateurs via GitHub OAuth
+// Chaque utilisateur se connecte avec son compte GitHub. Ses données vivent
+// dans bdd/users/<github_id>.json sur le dépôt de données. PAT secret dans le Worker.
 
 const REPO = "Emma1208/gestion-de-classe-data";
 const ORIGINS = ["https://emma1208.github.io", "null"];
@@ -20,19 +20,47 @@ export default {
     const h = cors(org);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: h });
 
+    const u = new URL(request.url);
+
+    // Echange du code OAuth contre un access_token (secret client cote Worker)
+    if (u.pathname === "/token" || u.searchParams.has("code")) {
+      const code = u.searchParams.get("code") || "";
+      if (!code) return J({ error: "code manquant" }, 400, h);
+      const tr = await fetch("https://github.com/login/oauth/access_token", {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "User-Agent": "hermes-multiuser"
+        },
+        body: JSON.stringify({
+          client_id: env.GH_CLIENT_ID,
+          client_secret: env.GH_CLIENT_SECRET,
+          code
+        })
+      });
+      const td = await tr.json();
+      if (!td.access_token) return J({ error: td.error_description || "echange echoue" }, 400, h);
+      return J({ access_token: td.access_token }, 200, h);
+    }
+
     const auth = request.headers.get("Authorization") || "";
-    if (!auth.startsWith("Bearer ")) return J({ error: "connexion Google requise" }, 401, h);
+    if (!auth.startsWith("Bearer ")) return J({ error: "connexion GitHub requise" }, 401, h);
 
-    // Vérifier le token Google directement auprès de Google
-    const vr = await fetch("https://oauth2.googleapis.com/tokeninfo?id_token=" +
-      encodeURIComponent(auth.slice(7)));
-    if (!vr.ok) return J({ error: "token Google invalide" }, 401, h);
-    const info = await vr.json();
-    if (info.aud !== env.GOOGLE_CLIENT_ID) return J({ error: "audience invalide" }, 401, h);
-    const sub = info.sub;                       // ID unique de l'utilisateur
+    // Vérifier le token GitHub et récupérer l'ID unique de l'utilisateur
+    const vr = await fetch("https://api.github.com/user", {
+      headers: {
+        Authorization: "Bearer " + auth.slice(7),
+        Accept: "application/vnd.github+json",
+        "User-Agent": "hermes-multiuser"
+      }
+    });
+    if (!vr.ok) return J({ error: "token GitHub invalide" }, 401, h);
+    const user = await vr.json();
+    const id = user.id;                          // ID numérique unique GitHub
+    const login = user.login;
 
-    const url = new URL(request.url);
-    const path = "bdd/users/" + sub + ".json";
+    const path = "bdd/users/" + id + ".json";
     const gh = "https://api.github.com/repos/" + REPO + "/contents/" + path;
     const hd = {
       Authorization: "token " + env.GH_TOKEN,
@@ -42,15 +70,15 @@ export default {
 
     if (request.method === "GET") {
       const r = await fetch(gh, { headers: hd });
-      if (r.status === 404) return J({ sha: "", content: null, empty: true }, 200, h);
+      if (r.status === 404) return J({ sha: "", content: null, empty: true, login }, 200, h);
       const d = await r.json();
       if (!r.ok) return J({ error: d.message || "erreur GitHub" }, r.status, h);
-      return J({ sha: d.sha, content: d.content }, 200, h);
+      return J({ sha: d.sha, content: d.content, login }, 200, h);
     }
 
     if (request.method === "PUT") {
       const b = await request.json();
-      const payload = { message: "Mise a jour " + sub, content: b.content };
+      const payload = { message: "Mise a jour " + login, content: b.content };
       const cur = await fetch(gh, { headers: hd });
       if (cur.ok) payload.sha = (await cur.json()).sha;
       const r = await fetch(gh, {
@@ -60,7 +88,7 @@ export default {
       });
       const d = await r.json();
       if (!r.ok) return J({ error: d.message || "erreur GitHub" }, r.status, h);
-      return J({ sha: d.content.sha }, 200, h);
+      return J({ sha: d.content.sha, login }, 200, h);
     }
 
     return J({ error: "methode non autorisee" }, 405, h);
